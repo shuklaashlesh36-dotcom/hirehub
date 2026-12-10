@@ -13,6 +13,11 @@
         <welcome-file>index.jsp</welcome-file>
     </welcome-file-list>
 
+    <!-- Application lifecycle listener for HikariCP pool shutdown -->
+    <listener>
+        <listener-class>com.hirehub.util.DatabaseLifecycleListener</listener-class>
+    </listener>
+
     <!-- Servlets -->
     <servlet>
         <servlet-name>LoginServlet</servlet-name>

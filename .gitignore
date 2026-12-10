@@ -8,3 +8,37 @@ bin/
 .idea/shelf/
 *.iml
 
+
+# Sensitive and local files
+db.properties
+*.sql
+*.backup*
+*.private*
+*.bak
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+.idea/
+.vscode/
+.smarttomcat/
+/HireHub/
+
+# Sensitive and local files
+db.properties
+*.sql
+*.backup*
+*.private*
+*.bak
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+.idea/
+.vscode/
+.smarttomcat/
+/HireHub/

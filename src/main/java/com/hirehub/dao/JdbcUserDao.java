@@ -152,11 +152,7 @@ public class JdbcUserDao implements UserDao {
             throw new IllegalArgumentException("User cannot be null.");
         }
 
-        Connection conn = connectionSupplier.get();
-
-        try {
-            conn.setAutoCommit(false);
-
+        return executeInTransaction("save", "Failed to save user", conn -> {
             String insertUserSql =
                     "INSERT INTO users (name, email, password, role) "
                             + "VALUES (?, ?, ?, ?)";
@@ -214,28 +210,8 @@ public class JdbcUserDao implements UserDao {
                 }
             }
 
-            conn.commit();
             return user;
-
-        } catch (SQLException e) {
-            logSqlError("save", e);
-
-            try {
-                conn.rollback();
-            } catch (SQLException rollbackEx) {
-                e.addSuppressed(rollbackEx);
-            }
-
-            throw new DatabaseException("Failed to save user", e);
-
-        } finally {
-            try {
-                conn.setAutoCommit(true);
-                conn.close();
-            } catch (SQLException e) {
-                logSqlError("save-cleanup", e);
-            }
-        }
+        });
     }
 
     @Override
@@ -245,11 +221,7 @@ public class JdbcUserDao implements UserDao {
                     "User and ID cannot be null for update.");
         }
 
-        Connection conn = connectionSupplier.get();
-
-        try {
-            conn.setAutoCommit(false);
-
+        executeInTransaction("update", "Failed to update user", conn -> {
             String updateUserSql =
                     "UPDATE users SET name = ?, email = ?, password = ?, "
                             + "role = ?, profile_photo = ? WHERE id = ?";
@@ -329,25 +301,97 @@ public class JdbcUserDao implements UserDao {
                 }
             }
 
-            conn.commit();
+            return null;
+        });
+    }
 
-        } catch (SQLException e) {
-            logSqlError("update", e);
+    @FunctionalInterface
+    private interface TransactionalWork<T> {
+        T execute(Connection conn) throws SQLException;
+    }
+
+    /**
+     * Executes multi-statement DAO work within a single JDBC transaction,
+     * rolling back on any SQL or runtime failure and always closing the connection.
+     */
+    private <T> T executeInTransaction(
+            String operation, String failureMessage, TransactionalWork<T> work) {
+
+        boolean committed = false;
+        T result = null;
+
+        try (Connection conn = connectionSupplier.get()) {
+            boolean previousAutoCommit = conn.getAutoCommit();
+            conn.setAutoCommit(false);
+            boolean rolledBack = false;
+            Throwable failure = null;
 
             try {
-                conn.rollback();
-            } catch (SQLException rollbackEx) {
-                e.addSuppressed(rollbackEx);
+                result = work.execute(conn);
+                conn.commit();
+                committed = true;
+
+            } catch (SQLException e) {
+                logSqlError(operation, e);
+                failure = e;
+                rolledBack = rollbackQuietly(conn, operation, e);
+                throw new DatabaseException(failureMessage, e);
+
+            } catch (RuntimeException | Error e) {
+                failure = e;
+                rolledBack = rollbackQuietly(conn, operation, e);
+                throw e;
+
+            } finally {
+                // Only restore autoCommit once committed or rolled back so
+                // setAutoCommit(true) never triggers an implicit partial commit.
+                if (committed || rolledBack) {
+                    restoreAutoCommitQuietly(
+                            conn, operation, previousAutoCommit, failure);
+                }
             }
 
-            throw new DatabaseException("Failed to update user", e);
+        } catch (SQLException e) {
+            if (committed) {
+                // Commit already persisted on the database; log close failure
+                // without misreporting a committed transaction as failed/rolled back.
+                logSqlError(operation + "-close", e);
+            } else {
+                logSqlError(operation, e);
+                throw new DatabaseException(failureMessage, e);
+            }
+        }
 
-        } finally {
-            try {
-                conn.setAutoCommit(true);
-                conn.close();
-            } catch (SQLException e) {
-                logSqlError("update-cleanup", e);
+        return result;
+    }
+
+    private static boolean rollbackQuietly(
+            Connection conn, String operation, Throwable failure) {
+        try {
+            conn.rollback();
+            return true;
+        } catch (SQLException rollbackEx) {
+            logSqlError(operation + "-rollback", rollbackEx);
+            failure.addSuppressed(rollbackEx);
+            return false;
+        }
+    }
+
+    private static void restoreAutoCommitQuietly(
+            Connection conn,
+            String operation,
+            boolean previousAutoCommit,
+            Throwable failure) {
+
+        if (!previousAutoCommit) {
+            return;
+        }
+        try {
+            conn.setAutoCommit(true);
+        } catch (SQLException cleanupEx) {
+            logSqlError(operation + "-cleanup", cleanupEx);
+            if (failure != null) {
+                failure.addSuppressed(cleanupEx);
             }
         }
     }
@@ -438,16 +482,18 @@ public class JdbcUserDao implements UserDao {
     }
 
     /**
-     * Log SQL exception details without printing passwords or email addresses.
+     * Log safe SQL diagnostic metadata (operation, exception type, SQLState,
+     * vendor error code) without printing messages or stack traces that may
+     * expose email addresses, passwords, hashes, or SQL parameter values.
      */
     private static void logSqlError(String operation, SQLException e) {
+        if (e == null) {
+            return;
+        }
         System.err.println(
                 "HireHub DAO SQL error [" + operation + "]: "
                         + e.getClass().getSimpleName()
                         + ", SQLState=" + e.getSQLState()
-                        + ", errorCode=" + e.getErrorCode()
-                        + ", message=" + e.getMessage());
-
-        e.printStackTrace(System.err);
+                        + ", errorCode=" + e.getErrorCode());
     }
 }
